@@ -6,6 +6,8 @@ A keyboard-driven desktop converter for Roland D‑05/D‑50 patches and
 Analog Four MKI projects. Use the D‑05 firmware mod on the Analog Four
 to recall converted Sounds from its Pool.
 
+![A4-D05 Transfer terminal showing the patch library, Sound grid, Pocket, and the Analog Four Sound Pool destination](images/a4-d05-transfer.png)
+
 ## Run
 
 Use Python 3.14 and a UTF-8 terminal with at least 200 columns and 60 rows.
