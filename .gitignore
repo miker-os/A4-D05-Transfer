@@ -1,0 +1,12 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+.venv/
+/build/
+/D05_IN/*
+!/D05_IN/.gitkeep
+/A4_IN/*
+!/A4_IN/.gitkeep
+/.d50_tag_reviews.json*
+/d50_patch_tag_index.json
+/vendor/roland_d50_aggregated_patches.csv
