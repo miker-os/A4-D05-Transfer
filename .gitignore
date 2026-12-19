@@ -8,5 +8,4 @@ __pycache__/
 /A4_IN/*
 !/A4_IN/.gitkeep
 /.d50_tag_reviews.json*
-/d50_patch_tag_index.json
 /vendor/roland_d50_aggregated_patches.csv

@@ -48,9 +48,11 @@ update of the A4 working CV Sound during Play requires firmware that supports
 that command.
 
 For optional catalogue matching, supply your own `vendor/roland_d50_aggregated_patches.csv`.
-To load a local tag-candidate index, pass `--tag-index PATH`. Added tag reviews
-are stored locally. Imported banks, projects, and review data are ignored by
-Git.
+The bundled `d50_patch_tag_index.json` supplies candidate tags for matching Roland patches.
+Add `.syx` files to `D05_IN` and launch the app or press F5 to reload.
+Use `--tag-index PATH` to choose another index. Unmatched patches and conflicting
+matches can be tagged manually. Imported banks, projects, and saved tag reviews stay local.
+
 
 ## License
 
