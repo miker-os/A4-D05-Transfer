@@ -29,7 +29,7 @@ from mods.d05.sound_conversion.d05_import import (
 )
 from mods.d05.sound_conversion.project_cli import read_project
 from mods.d05.sound_conversion.afprj_export import clean_archive
-from mods.d05.sound_conversion.a4_audition import load_working_cv
+from mods.d05.sound_conversion.a4_audition import a4_ports, load_working_cv, preview_midi_out
 from mods.d05.sound_conversion.a4_sound_sysex import (
     SavedPool, WorkingSlotOccupied, read_saved_pool, send_sound, sound_message,
 )
@@ -59,11 +59,12 @@ KEYBOARD_HELP = (
     "F  FILTER · T  PATCH TAG · /  SEARCH",
     "",
     "Sound and project shortcuts",
-    "p  Play · V  Play from D-05 SOUND",
+    "]  Play the highlighted Sound · R  Choose the preview route",
     "A  Stage the browser bank · Space in D-05 SOUND adds to POCKET",
     "Space in POCKET or SOUND POOL  Mark or unmark Sounds or slots",
     "B  Stage checked Pocket Sounds, return staged Sounds, or undo the batch",
-    "U  Undo the latest Pocket batch · R  Return checked Pool Sounds",
+    "B in .SYX FILE  Export checked Pocket Sounds in order",
+    "U  Undo the latest Pocket batch · W  Return checked Pool Sounds",
     "Delete / Backspace  Remove from POCKET or stage Pool deletion",
     "E  Preview .AFPRJ export · I  Show skipped inputs when available",
     "",
@@ -77,6 +78,11 @@ CLEAR_FILTER_TAGS = object()
 VIEWS = ("LIBRARY", "FILE", "ALL PATCHES")
 LIVE, UPDATE, LIBRARY, SYX = "ANALOG FOUR", "Update Project", "New Library", ".SYX FILE"
 DESTINATION_TABS = (LIVE, ".AFPRJ FILE", SYX)
+ROLAND_USB = "Roland USB"
+A4_SILENT = "Silent A4 audition"
+A4_MIDI_OUT = "A4 MIDI OUT"
+DUAL_PREVIEW = "Roland USB + silent A4"
+PREVIEW_ROUTES = (ROLAND_USB, A4_SILENT, A4_MIDI_OUT, DUAL_PREVIEW)
 A4_TAGS = (
     "Bass", "Lead", "Pad", "Texture", "Chord", "Keys", "Brass", "Strings",
     "Transient", "Sound FX", "Kick", "Snare", "Hi-Hat", "Percussion",
@@ -119,6 +125,7 @@ class MidiAudition:
     ports: tuple[str, ...]
     matches: tuple[int, ...]
     backend: object
+    route: str
 
 
 def input_files(root, suffix):
@@ -218,6 +225,8 @@ class Workflow:
         self.exit_cursor = None
         self.midi_pending = None
         self.a4_audition_status = ""
+        self.preview_route = DUAL_PREVIEW
+        self.preview_route_cursor = None
         self.live_pool_preview = None
         self.d05_in, self.a4_in, self.output_dir = d05_in, a4_in, output_dir
         self.projects = input_files(a4_in, ".afprj")
@@ -335,8 +344,15 @@ class Workflow:
                 if self.view == "ALL PATCHES" or self.matches(patch)]
 
     def matches(self, patch):
-        return (self.query.casefold() in patch.name.casefold()
-                and (not self.tag_filter or self.tag_filter.issubset(self.review.tags(patch))))
+        query = self.query.casefold()
+        if query not in patch.name.casefold():
+            rom = self.catalogued_banks.get(patch.source)
+            if self.view != "ALL PATCHES" or rom is None:
+                return False
+            distributor, title = rom
+            if query not in f"{distributor} · {title}".casefold() and query not in f"{distributor} {title}".casefold():
+                return False
+        return not self.tag_filter or self.tag_filter.issubset(self.review.tags(patch))
 
     def refresh_filter(self):
         anchor = self.rows[self.patch] if self.rows else None
@@ -751,44 +767,63 @@ class Workflow:
             self.notice = "D-05 MIDI unavailable · Install python-rtmidi in the app's Python environment."
             self.a4_audition_status = "Analog Four MIDI unavailable · Install python-rtmidi."
             return
+        route = self.preview_route
+        via_a4 = route in (A4_SILENT, A4_MIDI_OUT)
         try:
             output = rtmidi.MidiOut()
             ports = tuple(output.get_ports())
         except (rtmidi.RtMidiError, OSError) as exc:
-            self.notice = f"D-05 MIDI unavailable · {exc}"
-            self.send_a4_audition(rtmidi, patch)
+            self.notice = f"{route} MIDI unavailable · {exc}"
+            if route == DUAL_PREVIEW:
+                self.send_a4_audition(rtmidi, patch)
             return
-        matches = tuple(i for i, port in enumerate(ports) if re.search(r"\bD[\s-]*05\b", port, re.I))
+        if via_a4:
+            matches = tuple(index for index, _ in a4_ports(ports))
+        else:
+            matches = tuple(i for i, port in enumerate(ports) if re.search(r"\bD[\s-]*05\b", port, re.I))
         if not matches:
-            self.notice = "No D-05 MIDI output found. Connect the D-05 by USB and try again."
-            self.send_a4_audition(rtmidi, patch)
+            if via_a4:
+                self.notice = f"{route} · Connect the Analog Four by USB"
+            else:
+                self.notice = "No D-05 MIDI output found. Connect the D-05 by USB and try again."
+                if route == DUAL_PREVIEW:
+                    self.send_a4_audition(rtmidi, patch)
             return
 
-        pending = MidiAudition(patch, output, ports, matches, rtmidi)
+        pending = MidiAudition(patch, output, ports, matches, rtmidi, route)
         if len(matches) == 1:
-            self.send_dual_audition(pending, 0)
+            self.send_preview(pending, 0)
         else:
             self.midi_cursor = 0
             self.midi_pending = pending
 
-    def send_dual_audition(self, pending, choice):
-        self.send_audition(pending, choice)
-        self.send_a4_audition(pending.backend, pending.patch)
-
-    def send_a4_audition(self, backend, patch):
-        try:
-            name = load_working_cv(backend, patch.source_bytes)
-        except (backend.RtMidiError, OSError, ValueError) as exc:
-            self.a4_audition_status = f"Analog Four · {exc}"
+    def send_preview(self, pending, choice):
+        if pending.route in (A4_SILENT, A4_MIDI_OUT):
+            port = pending.ports[pending.matches[choice]]
+            self.send_a4_audition(pending.backend, pending.patch, route=pending.route, port=port)
             return
-        self.a4_audition_status = f"Analog Four · Working CV Sound loaded · {name}"
+        self.send_audition(pending, choice)
+        if pending.route == DUAL_PREVIEW:
+            self.send_a4_audition(pending.backend, pending.patch)
+
+    def send_a4_audition(self, backend, patch, *, route=A4_SILENT, port=None):
+        via_din = route == A4_MIDI_OUT
+        send = preview_midi_out if via_din else load_working_cv
+        label = A4_MIDI_OUT if via_din else "Analog Four"
+        try:
+            name = send(backend, patch.source_bytes, port=port)
+        except (backend.RtMidiError, OSError, ValueError) as exc:
+            self.a4_audition_status = f"{label} · {exc}"
+            return
+        result = "A4 accepted the Sound and queued the DIN transfer" if via_din else "Working CV Sound loaded"
+        self.a4_audition_status = f"{label} · {result} · {name}"
 
     def send_audition(self, pending, choice):
         index = pending.matches[choice]
         port = pending.ports[index]
         try:
             if tuple(pending.output.get_ports()) != pending.ports:
-                raise OSError("MIDI outputs changed. Reconnect the D-05 and press p again.")
+                raise OSError("MIDI outputs changed. Reconnect the D-05 and press ] again.")
             encoded = make_dt1(pending.patch.source_bytes)
             pending.output.open_port(index)
             try:
@@ -936,15 +971,39 @@ class Workflow:
             self.notice = "Highlight a D-05 Sound to export."
             return
         try:
-            record, name = sound_record(self.current.source_bytes)
-            filename = re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-") or "D05"
-            path = self.output_dir / f"{filename}-Pool001.syx"
-            self.output_dir.mkdir(parents=True, exist_ok=True)
-            write_record(path, sound_message(record, 1), force=False)
+            path = self.write_sound_syx(self.current, self.output_dir)
         except (OSError, ValueError) as exc:
             self.notice = f"SAVE SOUND failed · {exc}"
         else:
             self.notice = f"Saved Pool 001 · {path}"
+
+    def write_sound_syx(self, sound, directory, prefix=""):
+        record, name = (sound.record, sound.name) if isinstance(sound, StoredSound) else sound_record(sound.source_bytes)
+        filename = re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-") or "D05"
+        path = directory / f"{prefix}{filename}-Pool001.syx"
+        directory.mkdir(parents=True, exist_ok=True)
+        write_record(path, sound_message(record, 1), force=False)
+        return path
+
+    def save_pocket_syx(self):
+        if not self.pocket_marked:
+            self.notice = "Mark Sounds in Pocket with Space first."
+            return
+        sounds = [self.pocket[index] for index in sorted(self.pocket_marked)]
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        destination = self.output_dir / f"Pocket-SYX-{stamp}"
+        digits = max(3, len(str(len(sounds))))
+        try:
+            self.output_dir.mkdir(parents=True, exist_ok=True)
+            with TemporaryDirectory(dir=self.output_dir) as directory:
+                staged = Path(directory) / "pocket"
+                for position, sound in enumerate(sounds, 1):
+                    self.write_sound_syx(sound, staged, f"{position:0{digits}d}-")
+                staged.rename(destination)
+        except (OSError, ValueError) as exc:
+            self.notice = f"Pocket .syx export failed · {exc}"
+        else:
+            self.notice = f"Saved {len(sounds)} Pocket .syx files · {destination}"
 
     def preview(self):
         try:
@@ -1154,6 +1213,8 @@ class Workflow:
             return "tag_editor"
         if self.exit_cursor is not None:
             return "tag_exit"
+        if self.preview_route_cursor is not None:
+            return "preview_route"
         if self.midi_pending is not None:
             return "midi_picker"
         if self.read_slot_edit is not None:
@@ -1171,6 +1232,7 @@ class Workflow:
             "tag_editor": self.handle_tag_editor, "tag_exit": self.handle_tag_exit,
             "midi_picker": self.handle_midi_picker, "read_slot": self.handle_read_slot,
             "modal": self.handle_modal, "search": self.handle_search,
+            "preview_route": self.handle_preview_route,
         }
         if name in contextual_handlers:
             return contextual_handlers[name](key) is not False
@@ -1199,8 +1261,10 @@ class Workflow:
                     self.pane = SELECTION
         elif name == "help":
             self.show_modal("Keyboard shortcuts and navigation", KEYBOARD_HELP)
-        elif name == "play" or (name == "play_in_sound" and self.pane == SOUNDS):
+        elif name == "play":
             self.audition_patch()
+        elif name == "preview_routes":
+            self.preview_route_cursor = PREVIEW_ROUTES.index(self.preview_route)
         elif name == "save_tags":
             self.save_tag_reviews()
         elif name == "confirm" and self.pane in (FILTER, PATCH_TAG):
@@ -1210,6 +1274,8 @@ class Workflow:
             self.notice = "Source library reloaded."
         elif name == "stage_bank":
             self.stage_bank()
+        elif name == "move_sounds" and self.mode == SYX:
+            self.save_pocket_syx()
         elif name == "move_sounds" and self.pane == SELECTION:
             self.move_pool_or_pocket()
         elif name == "move_sounds" and self.pane == POCKET:
@@ -1271,12 +1337,21 @@ class Workflow:
             self.navigate(key)
         return True
 
+    def handle_preview_route(self, key):
+        if key in ENTER:
+            self.preview_route = PREVIEW_ROUTES[self.preview_route_cursor]
+            self.preview_route_cursor = None
+        elif key == "\x1b":
+            self.preview_route_cursor = None
+        else:
+            self.preview_route_cursor = move_cursor(self.preview_route_cursor, len(PREVIEW_ROUTES), key, 4)
+
     def handle_midi_picker(self, key):
         pending = self.midi_pending
         if key == "\x1b" or key in ENTER:
             self.midi_pending = None
             if key in ENTER:
-                self.send_dual_audition(pending, self.midi_cursor)
+                self.send_preview(pending, self.midi_cursor)
             else:
                 self.a4_audition_status = ""
         else:

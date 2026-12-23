@@ -1,6 +1,6 @@
 # A4-D05 Transfer
 
-**v0.1.0-alpha**
+**v0.1.0-alpha.2** · [Changelog](CHANGELOG.md)
 
 A keyboard-driven desktop converter for Roland D‑05/D‑50 patches and
 Analog Four MKI projects. Use the D‑05 firmware mod on the Analog Four
@@ -32,20 +32,29 @@ Run `./Launch.command --version` to check the release.
 | ? | Show keyboard and navigation help |
 | / / F / T | Search, filter by tag, or edit the current patch’s tags |
 | Shift+arrows / Space | Highlight a range and apply the selection |
-| B | Move checked Pocket Sounds into the Pool |
-| R / U | Return checked Pool Sounds to Pocket or undo the latest Pocket move |
-| p | Play the highlighted patch over USB |
+| B | Move or return Pool Sounds, or export checked Pocket Sounds in .SYX FILE |
+| W / U | Return checked Pool Sounds to Pocket or undo the latest Pocket move |
+| ] / R | Play the highlighted Sound or choose its preview route |
 | E | Preview .AFPRJ export |
 | Q | Quit |
 
-In **DESTINATION**, choose **.SYX FILE** to export one A4 Sound,
+In **DESTINATION**, choose **.SYX FILE** to export one Sound with **SAVE SOUND** or one numbered file per checked Pocket Sound with **B**,
 **.AFPRJ FILE** to export a project, or **ANALOG FOUR** to read the saved
 project’s Pool and send one Sound after COMMIT. Confirm ANALOG FOUR to focus **READ A4**. The native Sound transfer
 uses [A4-D05 Mod `v0.1.0-alpha`](https://github.com/miker-os/A4-D05_mod/releases/tag/v0.1.0-alpha). Select the saved slot of the project currently
 loaded on the A4. Keep that project loaded and avoid editing the Pool during
-the transfer. Save the project on the A4 to persist it. The optional silent
-update of the A4 working CV Sound during Play requires firmware that supports
-that command.
+the transfer. Save the project on the A4 to persist it. READ A4 and COMMIT
+are next to each other below the MODE divider.
+
+**R** opens the preview route picker. Choose Roland USB, Silent A4 audition,
+A4 MIDI OUT, or the default combined USB route. **]** plays the highlighted
+Sound through that route. A4 MIDI OUT uses TransferPreview build
+`58014242d391` and a cable from A4 MIDI OUT to D-05 MIDI IN. The A4 ACK
+confirms acceptance and queuing. Verify receipt on the Roland separately.
+
+In ALL PATCHES, SEARCH matches patch names and full catalogue ROM names.
+Results follow the tag filter and retain Roland slot order. Each numbered
+Pocket .syx is an independent Sound for Pool 001.
 
 For optional catalogue matching, supply your own `vendor/roland_d50_aggregated_patches.csv`.
 The bundled `d50_patch_tag_index.json` supplies candidate tags for matching Roland patches.

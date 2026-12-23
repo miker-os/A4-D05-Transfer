@@ -1,4 +1,4 @@
-"""Send a typed D-05 Sound to the A4 mod's volatile CV audition command."""
+"""Preview a typed D-05 Sound through the A4 mod over USB."""
 
 import re
 from contextlib import ExitStack, contextmanager
@@ -9,8 +9,9 @@ from .d05_to_a4 import sound_record
 
 
 PREFIX = b"\xf0\x7dD05\x01"
-LOAD, ACK = 1, 2
-STATUS = {1: "Firmware rejected the Sound", 2: "Load a Kit on the Analog Four",
+LOAD, ACK, PREVIEW_DIN = 1, 2, 3
+STATUS = {1: "Firmware rejected the Sound · Invalid request or typed Sound",
+          2: "Load a Kit on the Analog Four · Kit unavailable or Project/Kit changed",
           3: "Analog Four transfer busy"}
 
 
@@ -28,8 +29,8 @@ def pack_record(record):
     return bytes(packed)
 
 
-def encode_sound(record, token):
-    return frame(LOAD, token, pack_record(record))
+def encode_sound(record, token, *, command=LOAD):
+    return frame(command, token, pack_record(record))
 
 
 def reply_body(message, command, token):
@@ -46,9 +47,17 @@ def ack_status(message, token):
     return body[0] if body is not None and len(body) == 1 else None
 
 
-def a4_port(midi):
-    matches = [(index, name) for index, name in enumerate(midi.get_ports())
-               if re.fullmatch(r"(?:Elektron\s+)?Analog Four(?: MK(?:I|II|1|2))?", name, re.I)]
+def a4_ports(ports):
+    return [(index, name) for index, name in enumerate(ports)
+            if re.fullmatch(r"(?:Elektron\s+)?Analog Four(?: MK(?:I|II|1|2))?", name, re.I)]
+
+
+def a4_port(midi, selected=None):
+    matches = a4_ports(midi.get_ports())
+    if selected is not None:
+        matches = [(index, name) for index, name in matches if name == selected]
+        if not matches:
+            raise OSError(f"Selected Analog Four USB port is unavailable · {selected}")
     if not matches:
         raise OSError("Connect the Analog Four by USB")
     if len(matches) != 1:
@@ -57,10 +66,10 @@ def a4_port(midi):
 
 
 @contextmanager
-def open_a4_usb(backend):
+def open_a4_usb(backend, selected=None):
     output, source = backend.MidiOut(), backend.MidiIn()
-    out_port, out_name = a4_port(output)
-    in_port, in_name = a4_port(source)
+    out_port, out_name = a4_port(output, selected)
+    in_port, in_name = a4_port(source, selected)
     if out_name != in_name:
         raise OSError("Analog Four USB input and output names differ")
     with ExitStack() as ports:
@@ -72,11 +81,19 @@ def open_a4_usb(backend):
         yield output, source
 
 
-def load_working_cv(backend, patch, timeout=1.0):
+def load_working_cv(backend, patch, timeout=1.0, *, port=None):
+    return send_preview(backend, patch, LOAD, timeout, port)
+
+
+def preview_midi_out(backend, patch, timeout=1.0, *, port=None):
+    return send_preview(backend, patch, PREVIEW_DIN, timeout, port)
+
+
+def send_preview(backend, patch, command, timeout, port):
     record, sound_name = sound_record(patch)
     token = randbelow(1 << 14)
-    with open_a4_usb(backend) as (output, source):
-        output.send_message(list(encode_sound(record, token)))
+    with open_a4_usb(backend, port) as (output, source):
+        output.send_message(list(encode_sound(record, token, command=command)))
 
         deadline = monotonic() + timeout
         while monotonic() < deadline:
@@ -89,4 +106,6 @@ def load_working_cv(backend, patch, timeout=1.0):
                 return sound_name
             if status is not None:
                 raise OSError(STATUS.get(status, f"Unexpected firmware status {status}"))
+    if command == PREVIEW_DIN:
+        raise OSError("Preview could not be confirmed · Check A4 USB MIDI. Newer firmware may be required.")
     raise OSError("No reply. Check firmware support and the Analog Four USB MIDI settings")

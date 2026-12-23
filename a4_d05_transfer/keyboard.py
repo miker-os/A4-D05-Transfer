@@ -19,9 +19,9 @@ ENTER = ("\n", "\r", curses.KEY_ENTER)
 TAB = ("\t", curses.KEY_BTAB)
 DELETE = (curses.KEY_DC, curses.KEY_BACKSPACE, "\x7f", "\b")
 SHORTCUT_ACTIONS = {
-    "?": "help", "p": "play", "v": "play_in_sound",
+    "?": "help", "]": "play", "r": "preview_routes",
     curses.KEY_F2: "save_tags", curses.KEY_F5: "reload_sources",
-    "a": "stage_bank", "b": "move_sounds", "u": "undo_move", "r": "return_sounds",
+    "a": "stage_bank", "b": "move_sounds", "u": "undo_move", "w": "return_sounds",
     "i": "input_errors", "e": "preview_file", "q": "quit", " ": "space",
 }
 
@@ -37,7 +37,7 @@ def translate_key(key, context, pane_shortcuts):
     """Route contextual input before interpreting global shortcuts."""
     if context != "main" and (context != "search" or key not in TAB):
         return KeyAction(context, key)
-    if isinstance(key, str) and key != "P":
+    if isinstance(key, str):
         key = key.lower()
     if key in pane_shortcuts:
         return KeyAction("focus", key, pane_shortcuts[key])
@@ -67,7 +67,7 @@ def native_shift_reader():
 
 def decode_keyboard_event(sequence):
     """Normalize escape-encoded key presses. Ignore key releases."""
-    match = re.fullmatch(r"([0-9:]*)?(?:;([0-9]+)(?::([123]))?)?(?:;([0-9:]+))?([u~ABCDHFZQ])", sequence)
+    match = re.fullmatch(r"([0-9:]*)?(?:;([0-9]+)(?::([123]))?)?(?:;([0-9:]+))?([u~ABCDHFZQR])", sequence)
     if not match:
         return None
     code, modifiers, event, associated_text, final = match.groups()
@@ -78,8 +78,11 @@ def decode_keyboard_event(sequence):
         return None
     if final in CSI_ARROWS:
         return CSI_SHIFT_ARROWS[final] if modifiers == 1 else CSI_ARROWS[final] if not modifiers else None
+    if final == "R":
+        return curses.KEY_F3 if code in (0, 1) and associated_text is None else None
     if final in "HFZQ":
-        return {"H": curses.KEY_HOME, "F": curses.KEY_END, "Z": curses.KEY_BTAB, "Q": curses.KEY_F2}[final]
+        return {"H": curses.KEY_HOME, "F": curses.KEY_END, "Z": curses.KEY_BTAB,
+                "Q": curses.KEY_F2}[final]
     if final == "~":
         if code == 27 and associated_text and associated_text.isascii() and associated_text.isdecimal():
             # xterm modifyOtherKeys sends CSI 27;modifier;codepoint~.
@@ -87,7 +90,7 @@ def decode_keyboard_event(sequence):
         else:
             return {1: curses.KEY_HOME, 3: curses.KEY_DC, 4: curses.KEY_END,
                     5: curses.KEY_PPAGE, 6: curses.KEY_NPAGE, 7: curses.KEY_HOME, 8: curses.KEY_END,
-                    12: curses.KEY_F2, 15: curses.KEY_F5}.get(code)
+                    12: curses.KEY_F2, 13: curses.KEY_F3, 15: curses.KEY_F5}.get(code)
     if code == 32 and modifiers == 1:
         return " " if event != "2" else None
     if code == 9:

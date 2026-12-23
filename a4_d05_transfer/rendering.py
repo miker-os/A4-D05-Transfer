@@ -9,7 +9,7 @@ import unicodedata
 from a4_d05_transfer import APP_NAME
 from a4_d05_transfer.workflow import (
     BANK_COLUMNS, BANK_ROWS, BROWSER, COMMIT, DESTINATION, DESTINATION_TABS, FILTER,
-    LIVE, PATCH_TAG, POCKET, POOL_CAPACITY, PROJECTS, READ_A4, SEARCH, SELECTION, SOUNDS,
+    LIVE, PATCH_TAG, POCKET, POOL_CAPACITY, PREVIEW_ROUTES, PROJECTS, READ_A4, SEARCH, SELECTION, SOUNDS,
     SYX, VIEWS, Patch, RomGroup, StoredSound, CLEAR_FILTER_TAGS, A4, D05,
 )
 
@@ -207,7 +207,7 @@ class Renderer:
         self.draw_pocket(lower, gx, lower_height, pocket_width)
         self.draw_destination(lower, destination_x, lower_height, width - destination_x)
 
-        shortcuts = "? Help  M Mode  D Dest  L View  S Sound  K Pocket  F Filter  T Tags  p Play"
+        shortcuts = f"? Help  ] Play  R Route · {self.state.preview_route}"
         if self.state.midi_pending:
             self.draw_status(height - 2, width, "↑↓ Port · Enter Play · Esc Cancel", blue)
         elif self.state.a4_audition_status:
@@ -221,8 +221,9 @@ class Renderer:
             SEARCH: "Type a patch name · ←→ edit · Home/End move · Enter applies · Esc leaves",
             FILTER: "Enter Choose tags · Home clears",
             PATCH_TAG: "Enter Edit tags",
-            SOUNDS: "Shift+arrows highlights · Space adds the range · p Play",
-            POCKET: "Space marks · B Stage checked Pocket Sounds",
+            SOUNDS: "Shift+arrows highlights · Space adds the range · ] Play",
+            POCKET: ("Space marks · B Export checked Sounds as .syx" if self.state.mode == SYX
+                     else "Space marks · B Stage checked Pocket Sounds"),
             DESTINATION: "←→ Choose destination · Enter Confirm",
             PROJECTS: "↑↓ Select an .afprj or NEW FILE · Enter Open",
             READ_A4: "Enter READ A4 · Choose an A4 saved project slot",
@@ -264,6 +265,8 @@ class Renderer:
             self.draw_tag_editor(height, columns)
         elif self.state.exit_cursor is not None:
             self.draw_tag_exit(height, columns)
+        elif self.state.preview_route_cursor is not None:
+            self.draw_preview_routes(height, columns)
         elif self.state.modal:
             self.draw_modal(height, columns)
         self.screen.refresh()
@@ -271,6 +274,19 @@ class Renderer:
     def draw_status(self, row, width, message, color):
         message = textwrap.shorten(message, width=width, placeholder="…")
         self.put(row, width - len(message), message, attr=color)
+
+    def draw_preview_routes(self, height, columns):
+        width, rows = 49, len(PREVIEW_ROUTES) + 4
+        y, x = (height - rows) // 2, (columns - width) // 2
+        self.box(y, x, rows, width, "ROUTE [R]", "roland_ice", True)
+        for i, route in enumerate(PREVIEW_ROUTES):
+            style = self.color("roland_text")
+            if i == self.state.preview_route_cursor:
+                style |= curses.A_REVERSE
+            marker = "*" if route == self.state.preview_route else " "
+            self.put(y + i + 1, x + 2, f"{marker} {route}".ljust(width - 4), width - 4, style)
+        self.put(y + rows - 2, x + 2, "↑↓ Choose · Enter Select · Esc Cancel",
+                 width - 4, self.color("roland_blue"))
 
     def row_style(self, index, cursor, active, normal, muted, count):
         if index == cursor:
@@ -364,7 +380,7 @@ class Renderer:
         if self.state.pane == SEARCH:
             query = query[:self.state.query_cursor] + "▌" + query[self.state.query_cursor:]
             query = query[max(0, self.state.query_cursor - search_width + 5):]
-        query = query or "Patch name"
+        query = query or ("Patch or ROM name" if self.state.view == "ALL PATCHES" else "Patch name")
         self.put(y + 1, x + 2, query, search_width - 4,
                  self.color("roland_blue") | (curses.A_REVERSE if self.state.pane == SEARCH else 0))
         x += search_width + 1
@@ -391,13 +407,16 @@ class Renderer:
         highlighted = self.state.highlighted(SOUNDS)
         self.box(y, x, height, width, "D-05 SOUND [S]", "roland_blue", self.state.pane == SOUNDS)
         available = width - 3
+        columns = BANK_COLUMNS
+        if self.state.view == "ALL PATCHES":
+            columns = max(1, (len(self.state.rows) + BANK_ROWS - 1) // BANK_ROWS)
         selected = set(self.state.pocket)
         for index, patch in enumerate(self.state.rows):
             if index not in matching:
                 continue
             column, row = divmod(index, BANK_ROWS)
-            start = column * available // BANK_COLUMNS
-            end = (column + 1) * available // BANK_COLUMNS
+            start = column * available // columns
+            end = (column + 1) * available // columns
             cell_width = end - start - 1
             mark = "+" if patch in selected else "*" if patch.reverb else " "
             style = green | curses.A_BOLD if patch in selected else purple if patch.reverb else text
@@ -434,11 +453,6 @@ class Renderer:
         live = self.state.mode == LIVE
         self.box(y, x, height, width, "DESTINATION [D]", "elektron_red",
                  self.state.pane == DESTINATION, border_tint="elektron_red")
-        action = "COMMIT" if live else "SAVE SOUND" if self.state.mode == SYX else "SAVE"
-        action = f"[{action}]" if self.state.pane == COMMIT else f" {action} "
-        self.put(y, x + width - len(action) - 2, action,
-                 attr=(white if self.state.pane == COMMIT else red) | curses.A_REVERSE | curses.A_BOLD)
-
         rule = "─" * (width - 2)
         self.put(y + 1, x + 1, rule, attr=red)
         mode_title_style = red | curses.A_BOLD
@@ -457,10 +471,20 @@ class Renderer:
             self.put(mode_row, column, label, attr=style)
             column += len(label) + 2
         self.put(mode_row + 1, x, f"├{rule}┤", width, red)
-        top = mode_row + 2
+        action_row = mode_row + 2
+        action = "COMMIT" if live else "SAVE SOUND" if self.state.mode == SYX else "SAVE"
+        action = f"[{action}]" if self.state.pane == COMMIT else f" {action} "
+        action_x = x + width - len(action) - 2
+        if live:
+            read_label = "READ A4"
+            style = white | curses.A_REVERSE if self.state.pane == READ_A4 else red
+            self.put(action_row, x + 2, read_label, attr=style)
+            action_x = x + 2 + len(read_label) + 2
+        self.put(action_row, action_x, action,
+                 attr=(white if self.state.pane == COMMIT else red) | curses.A_REVERSE | curses.A_BOLD)
+        top = action_row + 1
         rows = y + height - top - 2
         sound_x = x + 2
-        read_action = "READ A4"
         if self.state.mode == SYX:
             if self.state.current is not None:
                 self.put(top, sound_x, self.state.current.name, width - 4, white)
@@ -470,7 +494,6 @@ class Renderer:
                 self.put(top, sound_x, "Highlight a D-05 Sound.", width - 4, dim)
             return
         if live:
-            style = white | curses.A_REVERSE if self.state.pane == READ_A4 else red
             state = self.state.live_state
             title = f"SOUND POOL · {state.label}" if state is not None else "SOUND POOL"
             labels = [self.live_sound_label(slot) for slot in range(1, POOL_CAPACITY + 1)] if state else []
@@ -490,9 +513,7 @@ class Renderer:
             labels = [self.sound_label(slot, row, entry, sound_width) for slot, row, entry in self.sound_list()]
             title, empty = "SOUND POOL", ""
         self.draw_list(SELECTION, top, sound_x, rows, x + width - 2 - sound_x, title,
-                       labels, self.state.pool_cursor, empty, title_offset=len(read_action) + 2 if live else 0)
-        if live:
-            self.put(top, sound_x, read_action, attr=style)
+                       labels, self.state.pool_cursor, empty)
 
     def live_sound_label(self, slot):
         state = self.state.live_state
@@ -555,11 +576,11 @@ class Renderer:
             return f"{prefix}{name[:name_width]:<{name_width}} {source[:available - name_width - 1]}{tail}"
         return prefix + name[:available] + tail
 
-    def draw_list(self, pane, y, x, height, width, title, labels, cursor, empty, *, title_offset=0):
+    def draw_list(self, pane, y, x, height, width, title, labels, cursor, empty):
         red, dim, white = (self.color(name) for name in ("elektron_red", "elektron_muted", "elektron_white"))
         active = self.state.pane == pane
         style = (red | curses.A_REVERSE if active else dim) | curses.A_BOLD
-        self.put(y, x + title_offset, title, width - title_offset, style)
+        self.put(y, x, title, width, style)
         if not labels:
             self.put(y + 1, x, empty, width, dim)
         highlighted = self.state.highlighted(SELECTION) if pane == SELECTION else ()
